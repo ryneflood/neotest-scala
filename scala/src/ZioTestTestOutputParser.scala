@@ -1,110 +1,90 @@
 package neotest
 
+/** Parses the output of zio-test's IntelliJ renderer (`-renderer intellij`),
+  * which reports results in the TeamCity service message format:
+  *
+  * {{{
+  * ##teamcity[testSuiteStarted name='Arith']
+  * ##teamcity[testStarted name='adds' locationHint='...']
+  * ##teamcity[testFinished name='adds' duration='12']
+  * ##teamcity[testFailed name='fails' message='Assertion failed:' details='...']
+  * ##teamcity[testIgnored name='later']
+  * ##teamcity[testSuiteFinished name='Arith']
+  * }}}
+  */
 object ZiotestTeamcityOutputParser:
-  final case class TestSuiteName(value: String) extends AnyVal
+  private val Message = """^##teamcity\[(\w+)((?:\s+\w+='(?:[^'|]|\|.)*')*)\s*\]$""".r
+  private val Attribute = """(\w+)='((?:[^'|]|\|.)*)'""".r
 
-  object TeamcityOutput:
-    object TestSuite:
-      def unapply(line: String): Option[String] =
-        val pattern = """##teamcity\[testSuiteStarted name='(.+)'\]""".r
-
-        line match
-          case pattern(name) => Some(name)
-          case _             => None
-
-    object TestCase:
-      def unapply(line: String): Option[String] =
-        val pattern =
-          """##teamcity\[testFinished name='(.+)' duration='.+'\]""".r
-
-        line match
-          case pattern(name) => Some(name)
-          case _             => None
-
-    object FailedTestCase:
-      def unapply(line: String): Option[(String, String, String)] =
-        val pattern =
-          """##teamcity\[testFailed name='(.+)' message='(.+)' details='(.+)'\]""".r
-
-        line match
-          case pattern(name, message, details) => Some((name, message, details))
-          case _                               => None
-
-    object TestSuiteFinished:
-      def unapply(line: String): Option[String] =
-        val pattern = """##teamcity\[testSuiteFinished name='(.+)'\]""".r
-
-        line match
-          case pattern(name) => Some(name)
-          case _             => None
-
-  final case class Context(
-      testClassName: String,
-      stack: List[TestSuiteName],
-      testSuite: TestSuite
-  ):
-    def pushTestSuite(testSuiteName: TestSuiteName) =
-      copy(stack = stack.appended(testSuiteName))
-
-    def popTestSuite() =
-      copy(stack = stack.dropRight(1))
-
-    def addPassedTest(name: String) =
-      val testId = makeTestId(name)
-      copy(testSuite =
-        testSuite.copy(tests =
-          testSuite.tests.appended(TestResultWithOutput.Passed(testId))
+  /** Undo TeamCity's escaping of special characters. */
+  def unescape(value: String): String =
+    """\|(.)""".r.replaceAllIn(
+      value,
+      m =>
+        java.util.regex.Matcher.quoteReplacement(m.group(1) match
+          case "n" => "\n"
+          case "r" => "\r"
+          case c   => c // |' |[ |] and || stand for the character itself
         )
-      )
+    )
 
-    def addFailedTest(name: String, message: String, details: String) =
-      val testId = makeTestId(name)
+  /** The renderer drops the escape character from ANSI colour codes. */
+  private def restoreColorCodes(line: String): String =
+    """(?<!\u001b)\[(\d+(?:;\d+)*)m""".r.replaceAllIn(line, m => s"\u001b[${m.group(1)}m")
 
-      val lines =
-        """\[(\d+)m""".r
-          .replaceAllIn(details, m => s"\u001B[${m.group(1)}m")
-          .split("\\|n")
-          .toList
-
-      copy(testSuite =
-        testSuite.copy(tests =
-          testSuite.tests.appended(
-            TestResultWithOutput.Failed(testId, lines)
+  private def parseMessage(line: String): Option[(String, Map[String, String])] =
+    // zio's ANSI colour codes are escaped as `|[` and can contain spaces etc,
+    // so match on the message after stripping the leading output noise
+    val start = line.indexOf("##teamcity[")
+    if start < 0 then None
+    else
+      line.substring(start) match
+        case Message(name, attributes) =>
+          Some(
+            name -> Attribute
+              .findAllMatchIn(attributes)
+              .map(m => m.group(1) -> unescape(m.group(2)))
+              .toMap
           )
-        )
-      )
+        case _ => None
 
-    private def makeTestId(testName: String) =
-      testClassName + "." + stack.map(_.value).mkString(" ") + " " + testName
+  def parseTestOutput(testClassName: String)(lines: List[String]): List[TestResult] =
+    final case class State(
+        suites: List[String] = List.empty,
+        results: Vector[TestResult] = Vector.empty
+    ):
+      def id(testName: String) =
+        s"$testClassName.${(suites :+ testName).mkString(" ")}"
 
-  def parseTestOutput(testSuiteName: String) =
-    removeSummary andThen parseTeamCityOutput(testSuiteName)
+      def add(result: TestResult) =
+        results.indexWhere(_.id == result.id) match
+          case -1 => copy(results = results :+ result)
+          // a failed test is also reported as finished; keep the failure
+          case i if result.status == TestStatus.Failed =>
+            copy(results = results.updated(i, result))
+          case _ => this
 
-  private[neotest] def parseTeamCityOutput(testSuiteName: String)(
-      lines: List[String]
-  ) =
-    val context = lines.foldLeft(
-      Context(testSuiteName, List.empty, TestSuite(testSuiteName, List.empty))
-    ) { (acc, curr) =>
-      curr match
-        case TeamcityOutput.TestSuite(suiteName) =>
-          acc.pushTestSuite(TestSuiteName(suiteName))
-
-        case TeamcityOutput.FailedTestCase(testName, message, details) =>
-          acc.addFailedTest(testName, message, details)
-
-        case TeamcityOutput.TestCase(testName) =>
-          acc.addPassedTest(testName)
-
-        case TeamcityOutput.TestSuiteFinished(_) =>
-          acc.popTestSuite()
-
-        case _ => acc
-    }
-
-    context.testSuite
-
-  private[neotest] def removeSummary(lines: List[String]): List[String] =
-    val (before, _) = lines.span(line => !line.startsWith("=============="))
-
-    before.toList
+    // the summary after the `=====` line repeats the failures
+    lines
+      .takeWhile(line => !line.startsWith("=============="))
+      .foldLeft(State()) { (state, line) =>
+        parseMessage(line) match
+          case Some(("testSuiteStarted", attrs)) =>
+            state.copy(suites = state.suites :+ attrs.getOrElse("name", ""))
+          case Some(("testSuiteFinished", _)) =>
+            state.copy(suites = state.suites.dropRight(1))
+          case Some(("testFailed", attrs)) =>
+            val output = (attrs.get("message").toList ++ attrs.get("details").toList)
+              .flatMap(_.linesIterator)
+              .map(restoreColorCodes)
+            state.add(
+              TestResult(state.id(attrs.getOrElse("name", "")), TestStatus.Failed, output)
+            )
+          case Some(("testIgnored", attrs)) =>
+            state.add(TestResult(state.id(attrs.getOrElse("name", "")), TestStatus.Skipped))
+          case Some(("testFinished", attrs)) =>
+            state.add(TestResult(state.id(attrs.getOrElse("name", "")), TestStatus.Passed))
+          case _ => state
+      }
+      .results
+      .toList

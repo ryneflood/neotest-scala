@@ -1,64 +1,48 @@
 package neotest
 
-// output from Scalatest's runner, when all tests are successful, will look something like:
-/** [32mFooSuite:[0m [32mFoo Suite[0m [32m Bar Suite[0m [32m - Baz[0m
-  * [32m - Not Baz[0m [32m- Foo[0m [32m- Bar[0m Execution took 7ms 4
-  * tests, 4 passed All tests in foo.bar.FooSuite passed
+import scala.util.Try
+
+/** Parses the JUnit-style XML reports ScalaTest writes with `-u <directory>`,
+  * one file per suite:
   *
-  * The test execution was successfully closed.
-  * =============================================== Total duration: 7ms All 1
-  * test suites passed.
-  * ===============================================
+  * {{{
+  * <testsuite name="foo.bar.StackSpec" ...>
+  *   <testcase name="A Stack starts empty" classname="foo.bar.StackSpec" .../>
+  *   <testcase name="A Stack is broken" ...>
+  *     <failure message="..." type="...">stack trace</failure>
+  *   </testcase>
+  *   <testcase name="A Stack is pending" ...><skipped/></testcase>
+  * </testsuite>
+  * }}}
   */
-object ScalatestXmlTestOutputParser extends TestOutputParser:
-  def loadAndParseXmlFiles(testSuiteName: String) =
-    // load the XML files from /tmp/scalatest-out and process them one-by-one
-    // val xmlFiles = os.list(os.root / "tmp" / "scalatest-out").toList
+object ScalatestXmlTestOutputParser:
+  def loadAndParseXmlFiles(directory: os.Path): List[TestResult] =
+    if !os.exists(directory) then List.empty
+    else
+      os.list(directory)
+        .filter(_.ext == "xml")
+        .sortBy(_.last)
+        .toList
+        .flatMap(file => parseTestSuite(os.read(file)))
 
-    var xmlFiles = List.empty[os.Path]
+  def parseTestSuite(xmlContent: String): List[TestResult] =
+    Try(scala.xml.XML.loadString(xmlContent)).toOption.toList.flatMap { root =>
+      val suiteName = root \@ "name"
 
-    // loop until we find the XML files
-    while xmlFiles.isEmpty do
-      Thread.sleep(10)
-      xmlFiles = os.list(os.root / "tmp" / "scalatest-out").toList
+      (root \ "testcase").toList.map { testCase =>
+        val id = s"$suiteName.${testCase \@ "name"}"
+        val failure = (testCase \ "failure") ++ (testCase \ "error")
 
-    xmlFiles
-      .map(file => parseTestOutput(testSuiteName)(os.read.lines(file).toList))
-      .flatten
-
-  def parseTestOutput(testSuiteName: String) =
-    (lines: List[String]) => parseTestSuite(testSuiteName)(lines)
-
-  def parseTestSuite(suiteName: String)(output: List[String]) =
-    // parse output as an XML document
-    val xml = scala.xml.XML.loadString(output.mkString("\n"))
-
-    val root = xml.head
-
-    val testCases = root \ "testcase"
-
-    val suiteName = root.attribute("name").get.text
-
-    val tests = testCases.map { testCase =>
-      val name = testCase.attribute("name").get.text
-      val failure = (testCase \ "failure").headOption
-
-      if failure.isEmpty then
-        TestResultWithOutput.Passed(s"${suiteName}.${name}")
-      else
-        val message = failure.get.attribute("message").get.text
-        // get the body of the failure message
-        val body = failure.get.text
-
-        // colorize the message red
-        val messageWithColor = s"\u001b[31m${message}\u001b[0m"
-
-        val messageWithAnalysis = s"${messageWithColor}\n\n${body}"
-
-        TestResultWithOutput.Failed(
-          s"${suiteName}.${name}",
-          List(messageWithAnalysis)
-        )
-    }.toList
-
-    List(TestSuite(suiteName, tests))
+        if failure.nonEmpty then
+          val node = failure.head
+          val message = node \@ "message"
+          // colorize the message red, followed by the stack trace
+          val output =
+            (if message.nonEmpty then List(s"\u001b[31m$message\u001b[0m", "")
+             else List.empty) ++ node.text.linesIterator.toList
+          TestResult(id, TestStatus.Failed, output)
+        else if (testCase \ "skipped").nonEmpty then
+          TestResult(id, TestStatus.Skipped)
+        else TestResult(id, TestStatus.Passed)
+      }
+    }

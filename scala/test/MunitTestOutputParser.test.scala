@@ -1,9 +1,7 @@
-//> using test.dep org.scalameta::munit::1.0.3
-//> using file "../src/Runner.scala"
-
 package neotest
 
-val singleSuiteTestOutput = """
+class MunitTestOutputParserSuite extends munit.FunSuite {
+  private val singleSuiteTestOutput = """
 bar.FooSuite:
   + Foo 0.01s
   + Bar 0.001s
@@ -41,7 +39,7 @@ Bar
 ===============================================
 """
 
-val testOutputMultipleSuites = """
+  private val testOutputMultipleSuites = """
 [32mbar.BarSuite:[0m
 [32m  + [0m[32mFoo[0m [90m0.007s[0m
 [91m==> X [0m[91mbar.BarSuite[0m.[91mBar[0m  [90m0.014s[0m munit.ComparisonFailException: /home/ryne/workspace/tmp/mill-bloop-neotest/bar/test/src/bar/TestSuite.scala:20
@@ -151,146 +149,70 @@ Bar
 ===============================================
 """
 
-object MunitTestOutputParserSuite:
-  class StripColorCodesSuite extends munit.FunSuite {
-    test("should strip color codes from the test output") {
-      val input =
-        "[91m==> X [0m[91mbar.BarSuite[0m.[91mBar[0m  [90m0.014s[0m munit.ComparisonFailException: /home/ryne/workspace/tmp/mill-bloop-neotest/bar/test/src/bar/TestSuite.scala:20"
-      val expected =
-        "==> X bar.BarSuite.Bar  0.014s munit.ComparisonFailException: /home/ryne/workspace/tmp/mill-bloop-neotest/bar/test/src/bar/TestSuite.scala:20"
-      val result = MunitTestOutputParser.stripColorCodes(input)
+  private def parse(suites: List[String], output: String) =
+    MunitTestOutputParser.parseTestOutput(suites)(output.split("\n").toList)
 
-      assertEquals(expected, result)
-    }
+  test("strips color codes") {
+    val input =
+      "\u001b[91m==> X \u001b[0m\u001b[91mbar.BarSuite\u001b[0m.\u001b[91mBar\u001b[0m  \u001b[90m0.014s\u001b[0m munit.ComparisonFailException"
+    assertEquals(
+      MunitTestOutputParser.stripColorCodes(input),
+      "==> X bar.BarSuite.Bar  0.014s munit.ComparisonFailException"
+    )
   }
 
-  class ParseTestOutputSuite extends munit.FunSuite {
-    test("should parse the test output for a single Test Suite") {
-      val result =
-        MunitTestOutputParser.parseTestOutput(List("bar.FooSuite"))(
-          singleSuiteTestOutput.split("\n").toList
-        )
+  test("parses the output of a single suite") {
+    val results = parse(List("bar.FooSuite"), singleSuiteTestOutput)
 
-      val testSuite = result.head
-
-      val parsedTestNames = testSuite.tests.map(_.name)
-
-      assertEquals("bar.FooSuite", result.head.name)
-      assert(parsedTestNames(0) == "bar.FooSuite.Foo")
-      assert(parsedTestNames(1) == "bar.FooSuite.Bar")
-      assert(parsedTestNames(2) == "bar.FooSuite.Baz")
-
-      assert(testSuite.tests(2).isInstanceOf[TestResultWithOutput.Failed])
-      assert(
-        testSuite
-          .tests(2)
-          .output
-          .mkString("\n")
-          .contains("values are not the same")
+    assertEquals(
+      results.map(r => (r.id, r.status)),
+      List(
+        "bar.FooSuite.Foo" -> TestStatus.Passed,
+        "bar.FooSuite.Bar" -> TestStatus.Passed,
+        "bar.FooSuite.Baz" -> TestStatus.Failed
       )
-    }
-
-    test("should parse the test output for multiple Test Suites") {
-      val result =
-        MunitTestOutputParser.parseTestOutput(
-          List("bar.FooSuite", "bar.BarSuite", "bar.BazSuite")
-        )(
-          testOutputMultipleSuites.split("\n").toList
-        )
-
-      val expectedTestNames =
-        List(
-          "bar.BarSuite.Foo", // ==> passed
-          "bar.BarSuite.Bar", // ==> failed
-          "bar.BazSuite.Foo", // ==> failed
-          "bar.BazSuite.Baz", // ==> failed
-          "bar.FooSuite.Foo", // ==> passed
-          "bar.FooSuite.Bar", // ==> passed
-          "bar.FooSuite.Baz" // ==> failed
-        )
-
-      val successfulTestNames =
-        List(
-          "bar.BarSuite.Foo", // ==> passed
-          "bar.FooSuite.Foo", // ==> passed
-          "bar.FooSuite.Bar" // ==> passed
-        )
-
-      val testResults = result.flatMap(_.tests)
-      // assert that for each of the successful tests, we have a TestResultWithOutput.Passed
-      assert(
-        successfulTestNames.forall: testName =>
-          testResults
-            .find(_.name == testName)
-            .get
-            .isInstanceOf[TestResultWithOutput.Passed]
-      )
-
-      assertEquals(3, result.length)
-      assertEquals(result.flatMap(_.tests.map(_.name)), expectedTestNames)
-      assert(
-        result(0).tests
-          .find(_.name == "bar.BarSuite.Bar")
-          .get
-          .isInstanceOf[TestResultWithOutput.Failed]
-      )
-      assert(
-        result(0).tests
-          .find(_.name == "bar.BarSuite.Bar")
-          .get
-          .output
-          .mkString("\n")
-          .contains("values are not the same")
-      )
-      assert(
-        result(1).tests
-          .find(_.name == "bar.BazSuite.Foo")
-          .get
-          .isInstanceOf[TestResultWithOutput.Failed]
-      )
-      assert(
-        result(1).tests
-          .find(_.name == "bar.BazSuite.Foo")
-          .get
-          .output
-          .mkString("\n")
-          .contains("values are not the same")
-      )
-      assert(
-        result(1).tests
-          .find(_.name == "bar.BazSuite.Baz")
-          .get
-          .isInstanceOf[TestResultWithOutput.Failed]
-      )
-      assert(
-        result(1).tests
-          .find(_.name == "bar.BazSuite.Baz")
-          .get
-          .output
-          .mkString("\n")
-          .contains("values are not the same")
-      )
-    }
+    )
+    assert(results(2).output.mkString("\n").contains("values are not the same"))
   }
 
-  class IsPassedTestSuite extends munit.FunSuite {
-    test("should parse a passed test") {
-      val input = "  + Foo 0.01s"
-      val result = MunitTestOutputParser.isPassedTest(input)
+  test("parses colored output of multiple suites") {
+    val results = parse(List("bar.FooSuite", "bar.BarSuite", "bar.BazSuite"), testOutputMultipleSuites)
 
-      assert(result.isDefined)
-      assert(result.get.isInstanceOf[TestResult.Passed])
-      assertEquals("Foo", result.get.asInstanceOf[TestResult.Passed].name)
-    }
+    assertEquals(
+      results.map(r => (r.id, r.status)),
+      List(
+        "bar.BarSuite.Foo" -> TestStatus.Passed,
+        "bar.BarSuite.Bar" -> TestStatus.Failed,
+        "bar.BazSuite.Foo" -> TestStatus.Failed,
+        "bar.BazSuite.Baz" -> TestStatus.Failed,
+        "bar.FooSuite.Foo" -> TestStatus.Passed,
+        "bar.FooSuite.Bar" -> TestStatus.Passed,
+        "bar.FooSuite.Baz" -> TestStatus.Failed
+      )
+    )
+    val failure = results.find(_.id == "bar.BazSuite.Foo").get
+    assert(failure.output.mkString("\n").contains("values are not the same"))
+    // a test's output stops at the next test
+    assert(!failure.output.mkString("\n").contains("bar.BazSuite.Baz"))
   }
-  
-  class IsFailedTestSuite extends munit.FunSuite {
-    test("should parse a failed test") {
-      val input = "==> X bar.FooSuite.Baz  0.021s munit.ComparisonFailException: /home/ryne/workspace/tmp/mill-bloop-neotest/bar/test/src/bar/TestSuite.scala:13"
-      val result = MunitTestOutputParser.isFailedTest(input)
 
-      assert(result.isDefined)
-      assert(result.get.isInstanceOf[TestResult.Failed])
-      assertEquals("bar.FooSuite.Baz", result.get.asInstanceOf[TestResult.Failed].name)
-    }
+  test("parses test names with special characters and skipped tests") {
+    val output = """|demo.MathSuite:
+                    |  + name with (parens) and $dollar 0.001s
+                    |==> i demo.MathSuite.later ignored 0.0s
+                    |==> X demo.MathSuite.a.b.c  0.003s java.lang.AssertionError: boom
+                    |""".stripMargin
+    assertEquals(
+      parse(List("demo.MathSuite"), output).map(r => (r.id, r.status)),
+      List(
+        "demo.MathSuite.name with (parens) and $dollar" -> TestStatus.Passed,
+        "demo.MathSuite.later" -> TestStatus.Skipped,
+        "demo.MathSuite.a.b.c" -> TestStatus.Failed
+      )
+    )
   }
+
+  test("ignores output that doesn't belong to a test") {
+    assertEquals(parse(List("demo.MathSuite"), "Compiling project\nCompiled project\n"), List.empty)
+  }
+}

@@ -1,67 +1,62 @@
 package neotest
 
-import zio.*
+enum Kind:
+  case Dir, File, Namespace, Test
+
+/** @param testPath
+  *   the names of the suites containing the test to run (if any) and the test
+  *   itself, separated by spaces; only set when running a single test or a
+  *   suite inside a test class
+  * @param testName
+  *   the name of the single test or suite being run (the last part of
+  *   `testPath`)
+  */
+final case class Options(
+    runner: String,
+    framework: String,
+    outputDirectory: os.Path,
+    project: String,
+    testSuites: List[String],
+    testPath: Option[String],
+    testName: Option[String],
+    kind: Kind
+)
 
 object CommandlineArgumentsParser:
-  def make =
-    for
-      args <- ZIOAppArgs.getArgs
-      options = parseArgs(args)
-    yield options
+  def parseArgs(args: Seq[String]): Either[String, Options] =
+    val pairs = args.grouped(2).toList
 
-  def parseArgs(args: Chunk[String]) =
-    val runner = args
-      .grouped(2)
-      .collectFirst { case Chunk("--runner", value) =>
-        value
-      }
-      .get
-
-    val outputDirectory = args
-      .grouped(2)
-      .collectFirst { case Chunk("--to", value) =>
-        value
-      }
-      // FIXME: this should be a proper error
-      .get
-
-    val testSuites = args
-      .grouped(2)
-      .collect { case Chunk("--only", value) =>
-        value
-      }
-      .toList
-
-    val arguments = args
-      .grouped(2)
-      .collect {
-        case Chunk(key, value) if key.startsWith("--") =>
-          (key.drop(2), value)
-      }
-      .toList
-
-    val project = arguments.collectFirst { case ("project", value) =>
-      value
-    }.get
-
-    val kind = arguments.collectFirst { case ("kind", value) =>
-      value
-    }.get
-
-    val test = arguments.collectFirst { case ("test", value) =>
-      value
+    val malformed = pairs.collectFirst {
+      case Seq(key, _) if !key.startsWith("--") => key
+      case Seq(key)                            => key
     }
 
-    val framework = arguments.collectFirst { case ("framework", value) =>
-      value
-    }.get
+    def all(name: String) = pairs.collect { case Seq(`name`, value) => value }
+    def optional(name: String) = all(name).headOption
+    def required(name: String) =
+      optional(name).toRight(s"Missing required argument $name")
 
-    Options(
+    for
+      _ <- malformed.map(arg => s"Unexpected argument: $arg").toLeft(())
+      runner <- required("--runner")
+      framework <- required("--framework")
+      outputDirectory <- required("--to")
+      project <- required("--project")
+      kindName <- required("--kind")
+      kind <- Kind.values
+        .find(_.toString.equalsIgnoreCase(kindName))
+        .toRight(s"Unknown --kind: $kindName")
+      testSuites = all("--only")
+      _ <-
+        if testSuites.isEmpty then Left("At least one --only is required")
+        else Right(())
+    yield Options(
       runner = runner,
       framework = framework,
-      outputDirectory = os.Path(outputDirectory),
+      outputDirectory = os.Path(outputDirectory, os.pwd),
       project = project,
       testSuites = testSuites,
-      test = test,
+      testPath = optional("--test"),
+      testName = optional("--test-name"),
       kind = kind
     )
