@@ -34,13 +34,20 @@ object RunOutcome:
 
 private def parseConsoleOutput(
     options: Options,
-    testSuite: String,
-    lines: List[String],
+    testSuites: List[String],
+    process: ProcessResult,
     scalatestReports: os.Path
 ): List[TestResult] =
+  val lines = process.lines
   options.framework match
-    case "zio-test"  => ZiotestTeamcityOutputParser.parseTestOutput(testSuite)(lines)
-    case "scalatest" => ScalatestXmlTestOutputParser.loadAndParseXmlFiles(scalatestReports)
+    case "zio-test"  => ZiotestTeamcityOutputParser.parseTestOutput(testSuites.head)(lines)
+    case "scalatest" =>
+      // only wait for the reports of suites ScalaTest started (it prints a
+      // `<SuiteName>:` header), not when e.g. compilation failed
+      val plain = lines.map(MunitTestOutputParser.stripColorCodes(_).trim).toSet
+      val started = testSuites.filter(suite => plain.contains(suite.split('.').last + ":"))
+      ScalatestXmlTestOutputParser.awaitReports(scalatestReports, started)
+      ScalatestXmlTestOutputParser.loadAndParseXmlFiles(scalatestReports)
     case _           => MunitTestOutputParser.parseTestOutput(options.testSuites)(lines)
 
 private def resetDirectory(directory: os.Path): os.Path =
@@ -68,7 +75,7 @@ final case class BloopRunnerAdapter() extends TestRunnerAdapter:
     val outcomes = batches.map { testSuites =>
       val reports = resetDirectory(options.outputDirectory / "scalatest-reports")
       val process = Process.run(prepareCommand(options, testSuites, reports))
-      val results = parseConsoleOutput(options, testSuites.head, process.lines, reports)
+      val results = parseConsoleOutput(options, testSuites, process, reports)
       RunOutcome.fromProcess(process, results)
     }
     RunOutcome(outcomes.flatMap(_.results), outcomes.flatMap(_.error).headOption)
@@ -95,7 +102,7 @@ final case class ScalaCliRunnerAdapter() extends TestRunnerAdapter:
     val outcomes = options.testSuites.map { suite =>
       val reports = resetDirectory(options.outputDirectory / "scalatest-reports")
       val process = Process.run(prepareCommand(options, suite, reports))
-      val results = parseConsoleOutput(options, suite, process.lines, reports)
+      val results = parseConsoleOutput(options, List(suite), process, reports)
       RunOutcome.fromProcess(process, results)
     }
     RunOutcome(outcomes.flatMap(_.results), outcomes.flatMap(_.error).headOption)

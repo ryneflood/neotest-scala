@@ -6,7 +6,7 @@ RUN --mount=type=cache,target=/var/cache/apt \
     && apt-get install -y curl gzip build-essential libz-dev zlib1g-dev
 
 # Install Scala CLI
-ARG SCALA_CLI_VERSION=1.5.0
+ARG SCALA_CLI_VERSION=1.17.1
 RUN \
     curl -sSLf https://github.com/VirtusLab/scala-cli/releases/download/v${SCALA_CLI_VERSION}/scala-cli-x86_64-pc-linux.gz | gunzip -c > /usr/local/bin/scala-cli  \
     && chmod +x /usr/local/bin/scala-cli  \
@@ -14,7 +14,7 @@ RUN \
 
 FROM --platform=linux/amd64 build-env AS build
 WORKDIR /src
-# Copy local code to the container image
+# Copy the runner's sources (the build context is scala/)
 COPY . .
 # Build a native binary with Scala CLI
 ARG GRAALVM_VERSION=21.0.2
@@ -31,12 +31,10 @@ RUN \
     --graalvm-args="--install-exit-handlers" \
     --graalvm-args="--no-fallback" \
     --graalvm-args="-H:IncludeResources=.*png" \
-    # --main-class org.virtuslab.besom.example.main -o app -f
     -o app -f
 
 FROM --platform=linux/amd64 gcr.io/distroless/static
 # Copy the binary to the production image from the builder stage
 COPY --from=build /src/app /bin/app
 
-# Run the web service on container startup.
 CMD ["/bin/app"]

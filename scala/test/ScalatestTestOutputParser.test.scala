@@ -255,3 +255,17 @@ class ScalatestXmlTestOutputParserSuite extends munit.FunSuite:
       ScalatestXmlTestOutputParser.loadAndParseXmlFiles(directory).map(_.id),
       List("a.A.one", "b.B.two")
     )
+
+  test("waits for reports that are still being written, but not forever"):
+    val directory = os.temp.dir()
+    val writer = new Thread(() =>
+      Thread.sleep(300)
+      os.write(directory / "TEST-a.A.xml", """<testsuite name="a.A"><testcase name="one"/></testsuite>""")
+    )
+    writer.start()
+    ScalatestXmlTestOutputParser.awaitReports(directory, List("a.A"))
+    assertEquals(ScalatestXmlTestOutputParser.loadAndParseXmlFiles(directory).map(_.id), List("a.A.one"))
+
+    val start = System.currentTimeMillis()
+    ScalatestXmlTestOutputParser.awaitReports(directory, List("b.Missing"), timeoutMillis = 200)
+    assert(System.currentTimeMillis() - start < 2000)

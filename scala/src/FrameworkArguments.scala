@@ -33,6 +33,8 @@ object FrameworkArguments:
 
       case _ =>
         // munit selects a test by its fully qualified name
-        (options.testSuites.headOption, options.testPath) match
+        val filter = (options.testSuites.headOption, options.testPath) match
           case (Some(suite), Some(path)) => List("-z", s"$suite.$path")
           case _                         => List.empty
+        // munit 1.x only reports passed tests when verbose
+        if reporting then "-v" :: filter else filter

@@ -73,7 +73,7 @@ class RunnerAdaptersSuite extends munit.FunSuite {
   test("bloop: runs several suites at once") {
     assertEquals(
       BloopRunnerAdapter().prepareCommand(options("munit"), List("a.A", "b.B"), reports),
-      List("bloop", "test", "foo.test", "-o", "a.A", "-o", "b.B")
+      List("bloop", "test", "foo.test", "-o", "a.A", "-o", "b.B", "--", "-v")
     )
   }
 
@@ -81,7 +81,7 @@ class RunnerAdaptersSuite extends munit.FunSuite {
     val opts = options("munit", Kind.Test, testPath = Some("adds numbers"), testName = Some("adds numbers"))
     assertEquals(
       BloopRunnerAdapter().prepareCommand(opts, opts.testSuites, reports),
-      List("bloop", "test", "foo.test", "-o", "foo.bar.FooSuite", "--", "-z", "foo.bar.FooSuite.adds numbers")
+      List("bloop", "test", "foo.test", "-o", "foo.bar.FooSuite", "--", "-v", "-z", "foo.bar.FooSuite.adds numbers")
     )
   }
 

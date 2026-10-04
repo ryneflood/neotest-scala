@@ -16,6 +16,22 @@ import scala.util.Try
   * }}}
   */
 object ScalatestXmlTestOutputParser:
+  /** Wait until there's a complete report for each suite. With bloop, the
+    * tests run in the bloop server, which can still be writing reports after
+    * the `bloop test` client exits.
+    */
+  def awaitReports(
+      directory: os.Path,
+      testSuites: List[String],
+      timeoutMillis: Long = 10000
+  ): Unit =
+    def complete(suite: String) =
+      val report = directory / s"TEST-$suite.xml"
+      os.exists(report) && parseTestSuite(os.read(report)).nonEmpty
+    val deadline = System.currentTimeMillis() + timeoutMillis
+    while !testSuites.forall(complete) && System.currentTimeMillis() < deadline do
+      Thread.sleep(50)
+
   def loadAndParseXmlFiles(directory: os.Path): List[TestResult] =
     if !os.exists(directory) then List.empty
     else

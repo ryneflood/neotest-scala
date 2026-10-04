@@ -18,6 +18,9 @@ object MunitTestOutputParser:
   private val SuiteHeader = """^([\w.$]+):$""".r
   private val Passed = """^\s+\+\s(.+?)\s+[0-9]+\.[0-9]+s\s*$""".r
   private val Failed = """^==>\s*X\s(.+?)\s+[0-9]+\.[0-9]+s.*$""".r
+  // progress lines: `<test> started` before each test when verbose, and
+  // munit 1.x's `Test run <suite> started/finished` and `<suite>: finished`
+  private val Progress = """^(?:[\w.$]+\..+ started|Test run .+|[\w.$]+: finished .*)$""".r
   private val Skipped = """^==>\s*[is]\s(.+?)(?:\s+ignored|\s+skipped)?\s+[0-9]+\.[0-9]+s.*$""".r
 
   def stripColorCodes(line: String): String =
@@ -54,6 +57,7 @@ object MunitTestOutputParser:
           case Passed(name)  => state.add(TestStatus.Passed, name.trim, line)
           case Failed(name)  => state.add(TestStatus.Failed, name.trim, line)
           case Skipped(name) => state.add(TestStatus.Skipped, name.trim, line)
+          case Progress()    => state
           case _             => state.appendOutput(line)
       }
       .results

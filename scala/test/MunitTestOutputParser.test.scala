@@ -197,10 +197,14 @@ Bar
   }
 
   test("parses test names with special characters and skipped tests") {
-    val output = """|demo.MathSuite:
+    val output = """|Test run demo.MathSuite started
+                    |demo.MathSuite:
+                    |demo.MathSuite.name with (parens) and $dollar started
                     |  + name with (parens) and $dollar 0.001s
                     |==> i demo.MathSuite.later ignored 0.0s
                     |==> X demo.MathSuite.a.b.c  0.003s java.lang.AssertionError: boom
+                    |demo.MathSuite: finished 0.04s
+                    |Test run demo.MathSuite finished: 1 failed, 1 ignored, 3 total 0.048s
                     |""".stripMargin
     assertEquals(
       parse(List("demo.MathSuite"), output).map(r => (r.id, r.status)),
@@ -210,6 +214,7 @@ Bar
         "demo.MathSuite.a.b.c" -> TestStatus.Failed
       )
     )
+    assertEquals(parse(List("demo.MathSuite"), output).last.output.size, 1)
   }
 
   test("ignores output that doesn't belong to a test") {

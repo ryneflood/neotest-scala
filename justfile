@@ -25,13 +25,7 @@ bootstrap-update:
 
 # Run the Lua unit tests (optionally a single spec file)
 test file="": bootstrap
-  #!/usr/bin/env bash
-  set -euo pipefail
-  if [ -n "{{file}}" ]; then
-    {{nvim_test}} -c "PlenaryBustedFile {{file}}"
-  else
-    {{nvim_test}} -c "PlenaryBustedDirectory test/ { minimal_init = 'test/minimal_init.lua', sequential = true, timeout = 120000 }"
-  fi
+  {{nvim_test}} -c "PlenaryBustedDirectory {{ if file == "" { "test/" } else { file } }} { minimal_init = 'test/minimal_init.lua', sequential = true, timeout = 120000 }"
 
 # Run the Scala runner's unit tests
 test-scala:
@@ -39,7 +33,7 @@ test-scala:
 
 # Run the end-to-end tests against real Scala projects (needs the JVM toolchain from the Nix shell)
 e2e: bootstrap
-  {{nvim_test}} -c "PlenaryBustedFile test/e2e/e2e.lua"
+  PLENARY_TEST_TIMEOUT=600000 {{nvim_test}} -c "PlenaryBustedDirectory e2e/ { minimal_init = 'test/minimal_init.lua', timeout = 3600000 }"
 
 # Build a JVM assembly of the runner, for development (see `runner_command` in the README)
 build-runner-jar:
