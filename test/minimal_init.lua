@@ -11,3 +11,6 @@ vim.opt.rtp:append(tests_dir .. "/site")
 
 vim.opt.swapfile = false
 vim.cmd("runtime plugin/plenary.vim")
+
+-- lets specs `require("helpers")`
+package.path = root .. "/test/?.lua;" .. package.path
