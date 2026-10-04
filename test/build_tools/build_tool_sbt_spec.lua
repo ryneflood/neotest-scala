@@ -1,4 +1,3 @@
-require("setup_test_environment")
 
 local async = require("nio").tests
 local build_tool_sbt = require("neotest-scala.build_tools.build_tool_sbt")

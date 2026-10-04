@@ -1,4 +1,3 @@
-require("setup_test_environment")
 
 local utils = require("neotest-scala.utils")
 

@@ -1,9 +1,13 @@
-local function setup_test_environment()
-    local lazypath = vim.fn.stdpath("data") .. "/lazy"
-    vim.opt.rtp:append(lazypath .. "/plenary.nvim")
-    vim.opt.rtp:append(lazypath .. "/nvim-treesitter")
-    vim.opt.rtp:append(lazypath .. "/nvim-nio")
-    vim.opt.rtp:append(lazypath .. "/neotest")
-end
+-- Test environment: the plugin itself plus the dependencies fetched into .tests/ by `just bootstrap`.
+local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
+local tests_dir = root .. "/.tests"
 
-setup_test_environment()
+vim.opt.rtp:prepend(root)
+for _, dep in ipairs({ "plenary.nvim", "nvim-nio", "neotest" }) do
+    vim.opt.rtp:append(tests_dir .. "/" .. dep)
+end
+-- holds parser/scala.so
+vim.opt.rtp:append(tests_dir .. "/site")
+
+vim.opt.swapfile = false
+vim.cmd("runtime plugin/plenary.vim")

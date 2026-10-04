@@ -1,4 +1,3 @@
-require("setup_test_environment")
 
 local files = require("neotest.lib").files
 local async = require("nio").tests

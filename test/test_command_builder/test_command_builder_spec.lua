@@ -1,4 +1,3 @@
-require("setup_test_environment")
 
 local types = require("neotest-scala.types")
 local async = require("nio").tests
