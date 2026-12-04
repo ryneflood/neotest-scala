@@ -1,95 +1,26 @@
-require("setup_test_environment")
-
-local async = require("nio").tests
 local build_tool_mill = require("neotest-scala.build_tools.build_tool_mill")
-local utils = require("neotest-scala.utils")
 
-describe("mill_build_tool", function()
-    describe("get_project_name", function()
-        it("should return the project name for the given file, project `foo`", function()
-            local result = build_tool_mill.get_project_name(
-                utils.make_test_resources_path("projects/mill-project/foo/test/src/foo/Main.scala")
-            )
-            local expected = "foo.test"
+describe("Mill build tool", function()
+    local root = "/project"
 
-            assert.is_same(expected, result)
-        end)
-
-        it("should return the project name for the given file, project `bar`", function()
-            local result = build_tool_mill.get_project_name(
-                utils.make_test_resources_path("projects/mill-project/bar/test/src/bar/Main.scala")
-            )
-            local expected = "bar.test"
-
-            assert.is_same(expected, result)
-        end)
+    it("finds the test module from the default layout", function()
+        assert.are.same("foo.test", build_tool_mill.get_project_name(root, "/project/foo/test/src/foo/FooSuite.scala"))
+        assert.are.same("foo.bar.test", build_tool_mill.get_project_name(root, "/project/foo/bar/test/src/BarSuite.scala"))
+        -- a package directory called `test` doesn't confuse it
+        assert.are.same("foo.test", build_tool_mill.get_project_name(root, "/project/foo/test/src/test/src/A.scala"))
     end)
 
-    describe("find_projects", function()
-        it("should return all available projects which have tests", function()
-            local result = build_tool_mill.find_projects(utils.make_test_resources_path("projects/mill-project"))
-            local expected = {
-                "bar",
-                "foo",
-            }
-
-            assert.is_same(expected, result)
-        end)
+    it("finds the test module from the Maven/sbt-style layout", function()
+        assert.are.same("foo.test", build_tool_mill.get_project_name(root, "/project/foo/src/test/scala/foo/FooSuite.scala"))
     end)
 
-    describe("get_project_root", function()
-        it("should return the root of the project for the given file path, project `foo`", function()
-            local result = build_tool_mill.get_project_root(
-                utils.make_test_resources_path("projects/mill-project/foo/test/src/foo/Main.scala")
-            )
-            local expected = utils.make_test_resources_path("projects/mill-project")
-
-            assert.is_same(expected, result)
-        end)
+    it("returns nothing for files outside a test module", function()
+        assert.is_nil(build_tool_mill.get_project_name(root, "/project/foo/src/Main.scala"))
     end)
 
-    describe("get_test_framework", function()
-        async.it("should return the test framework (project: foo, framework: munit))", function()
-            local result =
-                build_tool_mill.get_test_framework(utils.make_test_resources_path("projects/mill-project"), "foo.test")
-
-            local expected = TEST_FRAMEWORKS.MUNIT
-
-            assert.is_same(expected, result)
-        end)
-
-        async.it("should return the test framework (project: bar, framework: munit)", function()
-            local result =
-                build_tool_mill.get_test_framework(utils.make_test_resources_path("projects/mill-project"), "bar.test")
-
-            local expected = TEST_FRAMEWORKS.MUNIT
-
-            assert.is_same(expected, result)
-        end)
-
-        async.it("should return the test framework (project: bar, framework: zio-test)", function()
-            local result = build_tool_mill.get_test_framework(
-                utils.make_test_resources_path("projects/mill-project-zio-test"),
-                "bar.test"
-            )
-
-            local expected = TEST_FRAMEWORKS.ZIO_TEST
-
-            assert.is_same(expected, result)
-        end)
-
-        async.it(
-            "should return `nil` if no project exists with that name, or if it doesn't have a test module",
-            function()
-                local result = build_tool_mill.get_test_framework(
-                    utils.make_test_resources_path("projects/mill-project"),
-                    "foo-baz"
-                )
-
-                local expected = nil
-
-                assert.is_same(expected, result)
-            end
-        )
+    it("uses the module name for every runner", function()
+        local file = "/project/foo/test/src/FooSuite.scala"
+        assert.are.same("foo.test", build_tool_mill.runner_project("mill", root, file))
+        assert.are.same("foo.test", build_tool_mill.runner_project("bloop", root, file))
     end)
 end)

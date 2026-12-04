@@ -1,56 +1,30 @@
-require("setup_test_environment")
-
+local async = require("nio").tests
+local helpers = require("helpers")
 local project = require("neotest-scala.project")
-local utils = require("neotest-scala.utils")
-local types = require("neotest-scala.types")
 
-describe("project", function()
-    describe("get_project_type", function()
-        it("should return Mill if the directory contains a Mill project", function()
-            local result = project.get_project_type(utils.make_test_resources_path("projects/mill-project"))
-            local expected = "mill"
-
-            assert.is_same(expected, result)
-        end)
-
-        it("sould return SBT if the directory contains a SBT project", function()
-            local result = project.get_project_type(utils.make_test_resources_path("projects/sbt-project"))
-            local expected = "sbt"
-
-            assert.is_same(expected, result)
-        end)
-
-        it("sould return Scala CLI if the directory contains a Scala CLI project", function()
-            local result = project.get_project_type(utils.make_test_resources_path("projects/scala-cli-project"))
-            local expected = "scala-cli"
-
-            assert.is_same(expected, result)
-        end)
+describe("project.find", function()
+    it("finds the build tool from the project's build file", function()
+        assert.are.same("mill", project.get_project_type(helpers.resource("projects/mill-project")))
+        assert.are.same("sbt", project.get_project_type(helpers.resource("projects/sbt-project")))
+        assert.are.same("scala-cli", project.get_project_type(helpers.resource("projects/scala-cli-project")))
+        assert.is_nil(project.get_project_type(helpers.resource("projects/unsupported-project")))
     end)
 
-    describe("get_build_tool", function()
-        it("should return the SBT framework if given the path to a SBT project", function()
-            local result = project.get_project_build_tool(utils.make_test_resources_path("projects/sbt-project"))
+    async.it("finds Mill 1.x projects", function()
+        local root = helpers.make_project({ ["build.mill"] = "package build", ["foo/package.mill"] = "package build.foo" })
+        local found = project.find(root .. "/foo/test/src/FooSuite.scala")
+        assert.are.same("mill", found.build_tool.type)
+        assert.are.same(root, found.root)
+    end)
 
-            local expected = types.PROJECT_TYPES.SBT
+    async.it("finds the nearest project", function()
+        local root = helpers.make_project({ ["build.sbt"] = "", ["fixtures/cli/project.scala"] = "" })
+        assert.are.same("scala-cli", project.find(root .. "/fixtures/cli/test/A.test.scala").build_tool.type)
+        assert.are.same(root, project.find(root .. "/core/src/test/scala/A.scala").root)
+    end)
 
-            assert.is_same(expected, result.type)
-        end)
-
-        it("should return Mill if the given the path to a Mill project", function()
-            local result = project.get_project_build_tool(utils.make_test_resources_path("projects/mill-project"))
-
-            local expected = types.PROJECT_TYPES.MILL
-
-            assert.is_same(expected, result.type)
-        end)
-
-        it("should return Scala CLI if the given the path to a Scala CLI project", function()
-            local result = project.get_project_build_tool(utils.make_test_resources_path("projects/scala-cli-project"))
-
-            local expected = types.PROJECT_TYPES.SCALA_CLI
-
-            assert.is_same(expected, result.type)
-        end)
+    async.it("uses the topmost build.sbt as an sbt project's root", function()
+        local root = helpers.make_project({ ["build.sbt"] = "", ["core/build.sbt"] = "" })
+        assert.are.same(root, project.find(root .. "/core/src/test/scala/A.scala").root)
     end)
 end)

@@ -1,185 +1,174 @@
 local lib = require("neotest.lib")
-local utils = require("neotest-scala.utils")
+local nio = require("nio")
+local dap = require("neotest-scala.dap")
+local discovery = require("neotest-scala.discovery")
 local project = require("neotest-scala.project")
+local results = require("neotest-scala.results")
+local run_target = require("neotest-scala.run_target")
 local test_command_builder = require("neotest-scala.test_command_builder")
-local test_parser = require("neotest-scala.test_parsers")
 
-local get_scala_runner = function()
-    local paths = vim.api.nvim_get_runtime_file("bin/scala-runner", true)
+---@class neotestscala.Config
+---@field runner_command? string[] the command that starts the test runner (defaults to the bundled `bin/scala-runner`)
+---@field runners? table<neotestscala.ProjectType, string> the runner used for each build tool, e.g. `{ mill = "bloop" }`
+---@field is_test_file? fun(file_path: string): boolean
+---@field build_target_uri? async fun(root: string, bloop_project: string): string the build target Metals debugs tests in
 
-    for _, path in ipairs(paths) do
+local function bundled_runner()
+    for _, path in ipairs(vim.api.nvim_get_runtime_file("bin/scala-runner", true)) do
         if vim.endswith(path, ("neotest-scala%sbin%sscala-runner"):format(lib.files.sep, lib.files.sep)) then
             return path
         end
     end
-
-    error("scala-runner not found")
+    error("neotest-scala: bin/scala-runner not found in the runtimepath")
 end
 
----@class neotest-python._AdapterConfig
----@field dap_args? table
----@field is_test_file fun(file_path: string):boolean
----@field get_args fun(runner: string, position: neotest.Position, strategy: string): string[]
----@field get_runner fun(python_command: string[]): string
+---Test files are named like `FooSuite.scala`, `FooSpec.scala`, `FooTest(s).scala` or `Foo.test.scala`.
+---@param file_path string
+---@return boolean
+local function default_is_test_file(file_path)
+    if not vim.endswith(file_path, ".scala") then
+        return false
+    end
+    local name = vim.fs.basename(file_path):sub(1, -#".scala" - 1)
+    for _, suffix in ipairs({ "Tests?", "Specs?", "Suites?" }) do
+        -- a capitalized suffix, so `Latest.scala` isn't a test file
+        if name:match("%w" .. suffix .. "$") or name:match("^" .. suffix .. "$") then
+            return true
+        end
+    end
+    return name:match("[%._%-]test$") ~= nil or name:match("[%._%-]spec$") ~= nil
+end
+
+-- build output and tool directories never contain tests
+local ignored_dirs = {
+    [".bloop"] = true,
+    [".bsp"] = true,
+    [".direnv"] = true,
+    [".git"] = true,
+    [".idea"] = true,
+    [".metals"] = true,
+    [".scala-build"] = true,
+    ["node_modules"] = true,
+    ["out"] = true,
+    ["target"] = true,
+}
+
+---@param config neotestscala.Config|nil
+---@return neotest.Adapter
 return function(config)
-    -- FIXME: move this somewhere more appropriate
-    ---Builds strategy configuration for running tests.
-    ---@param strategy string
-    ---@param tree neotest.Tree
-    ---@param project string
-    ---@return table|nil
-    local function get_strategy_config(strategy, tree, project)
-        local position = tree:data()
-        if strategy ~= "dap" or position.type == "dir" then
-            return nil
+    config = config or {}
+    local runners = config.runners or {}
+
+    ---@async
+    ---@param target neotestscala.RunTarget
+    local function resolve(target)
+        local found = project.find(target.file)
+        if not found then
+            error("neotest-scala: no sbt, Mill or scala-cli project found for " .. target.file, 0)
         end
-        if position.type == "file" then
-            return {
-                type = "scala",
-                request = "launch",
-                name = "NeotestScala",
-                metals = {
-                    runType = "testFile",
-                    path = position.path,
-                },
-            }
+        if not target.framework then
+            error("neotest-scala: couldn't detect the test framework used in " .. target.file, 0)
         end
-        local metals_arguments = nil
-        if position.type == "namespace" then
-            metals_arguments = {
-                testClass = utils.get_package_name(position.path) .. position.name,
-            }
+        local runner = runners[found.build_tool.type] or found.build_tool.default_runner
+        local runner_project = found.build_tool.runner_project(runner, found.root, target.file)
+        if not runner_project then
+            error("neotest-scala: couldn't find the test project containing " .. target.file, 0)
         end
-        if position.type == "test" then
-            -- local root = Project.get_project_root(position.path)
-            -- ScalaNeotestAdapter.root(position.path)
-            local parent = tree:parent():data()
-            vim.uri_from_fname(root)
-            -- Constructs ScalaTestSuitesDebugRequest request.
-            metals_arguments = {
-                target = { uri = "file:" .. root .. "/?id=" .. project .. "-test" },
-                requestData = {
-                    suites = {
-                        {
-                            className = utils.get_parent_name(parent),
-                            tests = { utils.get_position_name(position) },
-                        },
-                    },
-                    jvmOptions = {},
-                    environmentVariables = {},
-                },
-            }
-        end
-        if metals_arguments ~= nil then
-            return {
-                type = "scala",
-                request = "launch",
-                -- NOTE: The `from_lens` is set here because nvim-metals passes the
-                -- complete `metals` param to metals server without modifying
-                -- (reading) it.
-                name = "from_lens",
-                metals = metals_arguments,
-            }
-        end
-        return nil
+        return found, runner, runner_project
     end
 
-    --@type neotest.Adapter
+    ---@type neotest.Adapter
     return {
         name = "neotest-scala",
-        root = function(path)
-            if project.get_project_type(path) then
-                return path
-            end
 
-            return nil
+        root = function(dir)
+            local found = project.find(dir)
+            return found and found.root
         end,
-        filter_dir = function(_)
-            return true
-        end,
-        is_test_file = function(file_path)
-            local file_extension = ".scala"
-            -- immediately, we can return false if the filename doesn't end in .scala
-            if not vim.endswith(file_path, file_extension) then
+
+        filter_dir = function(name, rel_path)
+            if ignored_dirs[name] then
                 return false
             end
-
-            -- now that we know it's a .scala file, we can remove that part of the file path
-            -- remove ".scala" from the end of the string
-            local filename_without_extension = file_path:sub(1, string.len(file_path) - string.len(file_extension))
-
-            -- if the file ends in any of these patterns, we'll consider it a test file
-            local test_file_patterns = { "test", "spec", "suite" }
-
-            for _, pattern in ipairs(test_file_patterns) do
-                -- check if the string ends with the pattern
-                if utils.ends_with(string.lower(filename_without_extension), pattern) then
-                    return true
-                end
-            end
-            return false
+            -- sbt's build definition
+            return rel_path ~= "project"
         end,
+
+        is_test_file = config.is_test_file or default_is_test_file,
+
         discover_positions = function(path)
-            return test_parser.discover_positions(path)
+            return discovery.discover_positions(path)
         end,
 
         ---@param args neotest.RunArgs
-        ---@return neotest.RunSpec
+        ---@return neotest.RunSpec|neotest.RunSpec[]|nil
         build_spec = function(args)
-            local build_tool = project.get_project_build_tool(args.tree:data().path)
-            local project_name = build_tool.get_project_name(args.tree:data().path)
-            local parsed_position = test_parser.parse_tree(args.tree)
-            local project = assert(project_name, "scala project not found in the build file")
-            local strategy = get_strategy_config(args.strategy, args.tree, project)
-            local scala_runner = get_scala_runner()
-            local test_runner = utils.get_test_runner(args.tree:data().path)
+            local targets = run_target.from_tree(args.tree)
+            if #targets == 0 then
+                return nil
+            end
+            local runner_command = config.runner_command or { bundled_runner() }
 
-            local command = test_command_builder.build_command(scala_runner, project, test_runner, parsed_position)
+            -- run each project's tests for each framework together
+            local groups, order = {}, {}
+            for _, target in ipairs(targets) do
+                local found, runner, runner_project = resolve(target)
+                local key = table.concat({ found.root, runner, runner_project, target.framework }, "\0")
+                if not groups[key] then
+                    groups[key] = { project = found, runner = runner, runner_project = runner_project, targets = {} }
+                    table.insert(order, key)
+                end
+                table.insert(groups[key].targets, target)
+            end
 
-            return {
-                command = command,
-                strategy = strategy,
-                context = {
-                    results_path = "/tmp",
-                },
-            }
+            local specs = {}
+            for _, key in ipairs(order) do
+                local group = groups[key]
+                local first = group.targets[1]
+                local suites = {}
+                for _, target in ipairs(group.targets) do
+                    vim.list_extend(suites, target.suites)
+                end
+
+                local output_dir = nio.fn.tempname()
+                local command = test_command_builder.build_command(runner_command, {
+                    runner = group.runner,
+                    project = group.runner_project,
+                    framework = first.framework,
+                    kind = first.kind,
+                    suites = suites,
+                    test_path = first.test_path,
+                    test_name = first.test_name,
+                    output_dir = output_dir,
+                })
+
+                local strategy
+                if args.strategy == "dap" and #targets == 1 then
+                    local build_target_uri = (config.build_target_uri or dap.default_build_target_uri)(
+                        group.project.root,
+                        group.project.build_tool.runner_project("bloop", group.project.root, first.file)
+                    )
+                    strategy = dap.strategy_config(args.tree, first, build_target_uri)
+                end
+
+                table.insert(specs, {
+                    command = command,
+                    cwd = group.project.root,
+                    strategy = strategy,
+                    context = { output_dir = output_dir, dap = strategy ~= nil },
+                })
+            end
+
+            return #specs == 1 and specs[1] or specs
         end,
+
+        ---@async
         ---@param spec neotest.RunSpec
         ---@param result neotest.StrategyResult
-        ---@return neotest.Result[]
-        results = function(spec, result)
-            -- FIXME: write a test for this
-            -- FIXME: factor this out into its own function/module
-            local test_results = {}
-            local success, contents = pcall(lib.files.read, result.output)
-
-            if not success then
-                return {}
-            end
-
-            -- parse contents into a table
-            local lines = vim.split(contents, "\n")
-            -- FIXME: this, as far as I can tell, only applies to scala-cli projects
-            -- so we can move this into the scala-cli adapter
-            local filtered_lines = vim.tbl_filter(function(line)
-                return not vim.startswith(line, "\27[90mCompiling project")
-                    and not vim.startswith(line, "\27[90mCompiled project")
-                    and not vim.startswith(line, "Starting compilation server")
-                    and not vim.startswith(line, "Bloop server started")
-            end, lines)
-
-            local filtered_lines = table.concat(filtered_lines, "\n")
-
-            local json = vim.json.decode(filtered_lines)
-
-            for _, node in ipairs(json) do
-                test_results[node.id] = {
-                    status = string.lower(node.status),
-                    output = node.output,
-                }
-            end
-
-            return test_results
+        ---@param tree neotest.Tree
+        ---@return table<string, neotest.Result>
+        results = function(spec, result, tree)
+            return results.read(spec, result, tree)
         end,
     }
 end

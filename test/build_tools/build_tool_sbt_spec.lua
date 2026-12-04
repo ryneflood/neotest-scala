@@ -1,120 +1,63 @@
-require("setup_test_environment")
-
 local async = require("nio").tests
 local build_tool_sbt = require("neotest-scala.build_tools.build_tool_sbt")
-local files = require("neotest.lib").files
-local path = require("plenary.path")
-local utils = require("neotest-scala.utils")
+local helpers = require("helpers")
 
-describe("sbt_build_tool", function()
-    local build_sbt_file = [[
-        lazy val root = project.in(file("."))
-            .settings(
-                name := "Root Project",
-                version := "1.0",
-                libraryDependencies += "org.scalameta" %% "munit" % "1.0.0" % Test
-            )
+local build_sbt = [[
+lazy val root = project.in(file("."))
+  .settings(name := "Root Project")
 
-        lazy val foo = (project in file("foo"))
-            .settings(
-                name := "Foo Project",
-                version := "1.0",
-                libraryDependencies += "dev.zio" %% "zio-test" % "2.1.13" % Test,
-                libraryDependencies += "dev.zio" %% "zio-test-sbt" % "2.1.13" % Test
-            )
-        
-        lazy val oof = (not-a-match in file("foo"))
+lazy val foo = (project in file("foo"))
+  .settings(
+    name := "Foo Project",
+    libraryDependencies += "dev.zio" %% "zio-test" % "2.1.13" % Test
+  )
 
-        lazy val bar = (project in file("bar"))
-            .dependsOn(foo)
-            .settings(
-                name := "Bar Project",
-                version := "1.0",
-                libraryDependencies += "org.scalameta" %% "munit" % "1.0.0" % Test
-            )
-    ]]
+lazy val oof = (notAProject in file("foo"))
 
-    describe("get_test_framework", function()
-        async.it(
-            "should find the name of the test framework for a given project (project: foo, test framework: zio-test)",
-            function()
-                local root_directory = vim.fn.tempname()
-                local fpath = root_directory .. "/build.sbt"
+lazy val baz = (project in file("foo-baz")).dependsOn(foo)
 
-                path:new(root_directory):mkdir()
-                files.write(fpath, build_sbt_file)
+lazy val nested = project
+  .in(file("modules/nested"))
 
-                local result = build_tool_sbt.get_test_framework(root_directory, "foo")
+lazy val api = project
 
-                assert.is_same(TEST_FRAMEWORKS.ZIO_TEST, result.type)
-            end
-        )
+val scalaVersionValue = "3.5.0"
+]]
 
-        async.it(
-            "should find the name of the test framework for a given project (project: bar, test framework: munit)",
-            function()
-                local root_directory = vim.fn.tempname()
-                local fpath = root_directory .. "/build.sbt"
-
-                path:new(root_directory):mkdir()
-                files.write(fpath, build_sbt_file)
-
-                local result = build_tool_sbt.get_test_framework(root_directory, "bar")
-
-                assert.is_same(TEST_FRAMEWORKS.MUNIT, result.type)
-            end
-        )
+describe("sbt build tool", function()
+    async.it("finds the projects in build.sbt", function()
+        local root = helpers.make_project({ ["build.sbt"] = build_sbt })
+        assert.are.same({
+            { id = "root", directory = "." },
+            { id = "foo", directory = "foo" },
+            { id = "baz", directory = "foo-baz" },
+            { id = "nested", directory = "modules/nested" },
+            { id = "api", directory = "api" },
+        }, build_tool_sbt.find_projects(root .. "/build.sbt"))
     end)
 
-    describe("get_project_root", function()
-        it("should return the root of the project for the given file path, project `bar`", function()
-            local result = build_tool_sbt.get_project_root(
-                utils.make_test_resources_path("projects/sbt-project/bar/src/main/scala/app/Main.scala")
-            )
-            local expected = utils.make_test_resources_path("projects/sbt-project")
+    async.it("finds the project containing a file", function()
+        local root = helpers.make_project({ ["build.sbt"] = build_sbt })
+        local function project_of(path)
+            return build_tool_sbt.get_project_name(root, root .. "/" .. path)
+        end
 
-            assert.is_same(expected, result)
-        end)
+        assert.are.same("foo", project_of("foo/src/test/scala/FooSuite.scala"))
+        assert.are.same("baz", project_of("foo-baz/src/test/scala/BazSuite.scala"))
+        assert.are.same("nested", project_of("modules/nested/src/test/scala/NestedSuite.scala"))
+        assert.are.same("api", project_of("api/src/test/scala/ApiSuite.scala"))
+        assert.are.same("root", project_of("src/test/scala/RootSuite.scala"))
     end)
 
-    describe("get_project_name", function()
-        async.it("should return the project name for the given file in the `root` project", function()
-            local result = build_tool_sbt.get_project_name(
-                utils.make_test_resources_path("projects/sbt-project/src/main/scala/app/Main.scala")
-            )
-            local expected = "root"
+    async.it("names the test project like sbt-bloop does", function()
+        local root = helpers.make_project({ ["build.sbt"] = build_sbt })
+        local file = root .. "/foo/src/test/scala/FooSuite.scala"
+        assert.are.same("foo-test", build_tool_sbt.runner_project("bloop", root, file))
+    end)
 
-            assert.is_same(expected, result)
-        end)
-
-        async.it("should return the project name for the given file in the `bar` project", function()
-            local result = build_tool_sbt.get_project_name(
-                utils.make_test_resources_path("projects/sbt-project/bar/src/main/scala/app/Main.scala")
-            )
-            local expected = "bar"
-
-            assert.is_same(expected, result)
-        end)
-
-        async.it("should return the project name for the given file in the `foo` project", function()
-            local result = build_tool_sbt.get_project_name(
-                utils.make_test_resources_path("projects/sbt-project/foo/src/main/scala/app/Main.scala")
-            )
-            local expected = "foo"
-
-            assert.is_same(expected, result)
-        end)
-
-        async.it(
-            "should return the project name for the given file when the project's name doesn't match its file directory",
-            function()
-                local result = build_tool_sbt.get_project_name(
-                    utils.make_test_resources_path("projects/sbt-project/foo-baz/src/main/scala/app/Main.scala")
-                )
-                local expected = "baz"
-
-                assert.is_same(expected, result)
-            end
-        )
+    async.it("works with the fixture project", function()
+        local root = helpers.resource("projects/sbt-project")
+        assert.are.same("bar", build_tool_sbt.get_project_name(root, root .. "/bar/src/test/scala/BarSuite.scala"))
+        assert.are.same("baz", build_tool_sbt.get_project_name(root, root .. "/foo-baz/src/test/scala/A.scala"))
     end)
 end)

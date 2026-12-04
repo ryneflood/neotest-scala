@@ -1,9 +1,7 @@
 package neotest
 
-import munit.*
-
-class ScalatestTestParserSuite extends munit.FunSuite:
-  val xmlOutput =
+class ScalatestXmlTestOutputParserSuite extends munit.FunSuite:
+  private val xmlOutput =
     """|<?xml version="1.0" encoding="UTF-8" ?>
     |<testsuite errors="0" failures="2" hostname="fat-tony" name="foo.bar.FooSuite" tests="3" time="0.08" timestamp="2024-12-15T16:57:53">
     |  <properties>
@@ -211,245 +209,63 @@ class ScalatestTestParserSuite extends munit.FunSuite:
     |  <system-err/>
     |</testsuite>""".stripMargin
 
-  val simpleTestOutput = """|
-    |Compiling baz.test (1 Scala source)
-    |Compiled baz.test (494ms)
-    |[32mFooSuite:[0m
-    |[32mFoo Suite[0m
-    |[32m- Foo[0m
-    |[32m- Bar[0m
-    |Execution took 9ms
-    |2 tests, 2 passed
-    |All tests in foo.bar.FooSuite passed
-    |
-    |===============================================
-    |Total duration: 9ms
-    |All 1 test suites passed.
-    |===============================================
-    |The test execution was successfully closed.""".stripMargin
+  test("parses a suite's XML report"):
+    val results = ScalatestXmlTestOutputParser.parseTestSuite(xmlOutput)
 
-  val basic = """
-    |[32mFooSuite:[0m
-    |[32mFoo Suite[0m
-    |[32m  Bar Suite[0m
-    |[32m    Again[0m
-    |[32m    - Baz[0m
-    |[32m    - Not Baz[0m
-    |[32m- Foo[0m
-    |[32m- Bar[0m
-    |[32mAnother Suite[0m
-    |[32m- Another Test[0m
-  """.stripMargin
+    assertEquals(
+      results.map(r => (r.id, r.status)),
+      List(
+        "foo.bar.FooSuite.Foo Suite Bar Suite Foo" -> TestStatus.Failed,
+        "foo.bar.FooSuite.Foo Suite Bar Suite Bar" -> TestStatus.Failed,
+        "foo.bar.FooSuite.Baz Suite Baz" -> TestStatus.Passed
+      )
+    )
+    val output = results.head.output.mkString("\n")
+    assert(output.contains("true did not equal false"))
+    assert(output.contains("at org.scalatest.matchers.MatchersHelper"))
 
-  val suiteWithFailedTest = """|
-    |[32mFoo Suite[0m
-    |[32m  Bar Suite[0m
-    |[32m    Again[0m
-    |[31m    - Baz *** FAILED ***[0m
-    |[31m      true did not equal false (TestSuite.scala:11)[0m
-    |[32m    - Not Baz[0m
-    |[32m- Foo[0m
-    |[31m- Bar *** FAILED ***[0m
-    |[31m  true did not equal false (TestSuite.scala:24)[0m
-    |""".stripMargin
+  test("parses skipped tests and failures without a message"):
+    val xml = """|<testsuite name="demo.StringFunSuite">
+                 |  <testcase name="later" classname="demo.StringFunSuite"><skipped/></testcase>
+                 |  <testcase name="fails" classname="demo.StringFunSuite"><failure>boom</failure></testcase>
+                 |  <testcase name="errors" classname="demo.StringFunSuite"><error message="kaput">trace</error></testcase>
+                 |</testsuite>""".stripMargin
 
-  val successfulTestOutput = """
-    |[32mFooSuite:[0m [32mFoo Suite[0m [32m Bar Suite[0m [32m - Baz[0m
-    |[32m - Not Baz[0m [32m- Foo[0m [32m- Bar[0m Execution took 7ms 4
-    |tests, 4 passed All tests in foo.bar.FooSuite passed
+    assertEquals(
+      ScalatestXmlTestOutputParser.parseTestSuite(xml).map(r => (r.id, r.status, r.output)),
+      List(
+        ("demo.StringFunSuite.later", TestStatus.Skipped, List.empty),
+        ("demo.StringFunSuite.fails", TestStatus.Failed, List("boom")),
+        ("demo.StringFunSuite.errors", TestStatus.Failed, List("\u001b[31mkaput\u001b[0m", "", "trace"))
+      )
+    )
 
-    |The test execution was successfully closed.
-    |=============================================== Total duration: 7ms All 1
-    |test suites passed.
-    |===============================================
-  """.stripMargin
+  test("ignores malformed reports"):
+    assertEquals(ScalatestXmlTestOutputParser.parseTestSuite("<testsuite"), List.empty)
 
-  val multiSuiteTestOutput =
-     """|[32mFoo Suite[0m
-        |[32m  Bar Suite[0m
-        |[32m    Again[0m
-        |Some logging
-        |
-        |            Multi-line test debug output
-        |            Multi-line test debug output
-        |            Multi-line test debug output
-        |
-        |Multi-line test debug output
-        |        "
-        |[31m    - Baz *** FAILED ***[0m
-        |[31m      true did not equal false (TestSuite.scala:19)[0m
-        |[32m    - Not Baz[0m
-        |[32m- Foo[0m
-        |[31m- Bar *** FAILED ***[0m
-        |[31m  true did not equal false (TestSuite.scala:31)[0m
-        |[32mBaz Suite[0m
-        |[32m- Baz[0m
-        |Execution took 29ms
-        |5 tests, 3 passed, 2 failed
-        |
-        |===============================================
-        |Total duration: 29ms
-        |1 failed
-        |
-        |Failed:
-        |- foo.bar.FooSuite:
-        |The test execution was successfully closed.
-        |  * Foo Suite Bar Suite Again Baz - true did not equal false
-        |  * Foo Suite Bar - true did not equal false
-        |===============================================
-  """.stripMargin
+  test("loads every report in a directory, and nothing when there are none"):
+    val directory = os.temp.dir()
+    assertEquals(ScalatestXmlTestOutputParser.loadAndParseXmlFiles(directory / "missing"), List.empty)
 
-  // test("should parse a simple, non-nested, successful test output".ignore):
-  //   val result = ScalatestTestOutputParser.parseSingleTestSuite("FooSuite")(simpleTestOutput.linesIterator.toList)
-  //
-  //   val expected = List(
-  //     TestSuite(
-  //       "FooSuite", 
-  //       List(
-  //         TestResultWithOutput.Passed("FooSuite.Foo Suite.Foo"),
-  //         TestResultWithOutput.Passed("FooSuite.Foo Suite.Bar")
-  //       )
-  //     )
-  //   )
-  //
-  //   assertEquals(result, expected)
+    os.write(directory / "TEST-a.xml", """<testsuite name="a.A"><testcase name="one"/></testsuite>""")
+    os.write(directory / "TEST-b.xml", """<testsuite name="b.B"><testcase name="two"/></testsuite>""")
+    os.write(directory / "notes.txt", "not a report")
 
-  // test("should parse test output for a single, simple, Test Suite"):
-  //   val result = ScalatestTestOutputParser.parseTestOutput("FooSuite")(basic.linesIterator.toList.drop(1))
-  //   
-  //   val expected = List(
-  //     TestSuite(
-  //       "FooSuite", 
-  //       List(
-  //         TestResultWithOutput.Passed("FooSuite.Foo Suite.Foo"),
-  //         TestResultWithOutput.Passed("FooSuite.Foo Suite.Bar"),
-  //       )
-  //     ),
-  //     TestSuite(
-  //       "FooSuite", 
-  //       List(
-  //         TestResultWithOutput.Passed("FooSuite.Another Suite.Another Test")
-  //       )
-  //     )
-  //   )
-  //
-  //   assertEquals(result, expected)
-  
+    assertEquals(
+      ScalatestXmlTestOutputParser.loadAndParseXmlFiles(directory).map(_.id),
+      List("a.A.one", "b.B.two")
+    )
 
-  // test("find test locations"):
-  //   val locations = ScalatestTestOutputParser.findTestLocations(basic.linesIterator.toList)
-  //
-  //   val obtainedNames = locations.map(_.name)
-  //
-  //   val expectedNames = List(
-  //     "Foo Suite:",
-  //     "Foo Suite",
-  //     "Bar Suite",
-  //     "Again",
-  //     "Baz",
-  //     "Not Baz",
-  //     "Foo",
-  //     "Bar",
-  //     "Another Suite",
-  //     "Another Test"
-  //   )
-  //
-  //   assertEquals(obtainedNames, expectedNames)
+  test("waits for reports that are still being written, but not forever"):
+    val directory = os.temp.dir()
+    val writer = new Thread(() =>
+      Thread.sleep(300)
+      os.write(directory / "TEST-a.A.xml", """<testsuite name="a.A"><testcase name="one"/></testsuite>""")
+    )
+    writer.start()
+    ScalatestXmlTestOutputParser.awaitReports(directory, List("a.A"))
+    assertEquals(ScalatestXmlTestOutputParser.loadAndParseXmlFiles(directory).map(_.id), List("a.A.one"))
 
-  // test("should parse steps into a TestSuite"):
-  //    val locations = List(
-  //       Step.NoChange(0, "Foo Suite", "Foo Suite"),
-  //       Step.Increment(0, "  Bar Suite", "Bar Suite"),
-  //       Step.Increment(0, "    Again", "Again"),
-  //       Step.NoChange(0, "    - Baz", "Baz"),
-  //       Step.NoChange(0, "    - Not Baz", "Not Baz"),
-  //       Step.Decrement(0, "- Foo", "Foo", 2),
-  //       Step.NoChange(0, "- Bar", "Bar"),
-  //      )
-  //
-  //    val expected = TestSuite(
-  //      "FooSuite",
-  //      List(
-  //         TestResultWithOutput.Passed("Foo Suite.Bar Suite.Again.Baz"),
-  //         TestResultWithOutput.Passed("Foo Suite.Bar Suite.Again.Not Baz"),
-  //         TestResultWithOutput.Passed("Foo Suite.Foo"),
-  //         TestResultWithOutput.Passed("Foo Suite.Bar"),
-  //        )
-  //      )
-  //
-  //    val obtained = ScalatestTestOutputParser.parseSteps(List.empty, locations)
-  //    
-  //    assertEquals(obtained, expected)
-
-  // test("should parse steps into a TestSuite, including a failed test with its output"):
-  //    val locations = List(
-  //       Step.NoChange(0, "[32mFoo Suite[0m", "Foo Suite"),
-  //       Step.Increment(1, "[32m  Bar Suite[0m", "Bar Suite"),
-  //       Step.Increment(2, "[32m    Again[0m", "Again"),
-  //       Step.NoChange(3, "[31m    - Baz *** FAILED ***[0m", "Baz"),
-  //       Step.NoChange(5, "[32m    - Not Baz[0m", "Not Baz"),
-  //       Step.Decrement(6, "[32m- Foo[0m", "Foo", 2),
-  //       Step.NoChange(7, "[31m- Bar *** FAILED ***[0m", "Bar"),
-  //      )
-  //
-  //    val expectedFailedTestOutput = List(
-  //      "[31m    - Baz *** FAILED ***[0m",
-  //      "[31m      true did not equal false (TestSuite.scala:11)[0m"
-  //      )
-  //
-  //    val expectedFailedTestOutput2 = List(
-  //       "[31m- Bar *** FAILED ***[0m",
-  //       "[31m  true did not equal false (TestSuite.scala:24)[0m"
-  //     )
-  //
-  //    val expected = TestSuite(
-  //      "FooSuite",
-  //      List(
-  //         TestResultWithOutput.Failed("Foo Suite.Bar Suite.Again.Baz", expectedFailedTestOutput),
-  //         TestResultWithOutput.Passed("Foo Suite.Bar Suite.Again.Not Baz"),
-  //         TestResultWithOutput.Passed("Foo Suite.Foo"),
-  //         TestResultWithOutput.Failed("Foo Suite.Bar", expectedFailedTestOutput2),
-  //        )
-  //      )
-  //
-  //    val obtained = ScalatestTestOutputParser.parseSteps(suiteWithFailedTest.linesIterator.toList, locations)
-  //    
-  //    assertEquals(obtained, expected)
-  //
-  // test("should parse Successful test output".ignore):
-  //   val result = ScalatestTestOutputParser.parseTestOutput("FooSuite")(successfulTestOutput.linesIterator.toList)
-  //
-  //   val expected = List(
-  //     TestSuite(
-  //       "FooSuite", 
-  //       List(
-  //         TestResultWithOutput.Passed("Foo Suite.Bar Suite"),
-  //         TestResultWithOutput.Passed("Foo Suite.Bar Suite.Baz"),
-  //         TestResultWithOutput.Passed("Foo Suite.Bar Suite.Not Baz"),
-  //         TestResultWithOutput.Passed("Foo Suite.Foo"),
-  //         TestResultWithOutput.Passed("Foo Suite.Bar"),
-  //       )
-  //     )
-  //   )
-  //
-  //   assertEquals(result, expected)
-  //
-  // test("should split multi-suite test output into separate suites"):
-  //   // we only want to identify the top-level suites, so, in this case those are
-  //   // FooSuite and Baz Suite
-  //   val obtained = ScalatestTestOutputParser.identifyTestSuiteLocations(multiSuiteTestOutput.linesIterator.toList)
-  //
-  //   val expected = List(
-  //       Step.NoChange(0, "[32mFoo Suite[0m", "Foo Suite"),
-  //       Step.NoChange(17, "[32mBaz Suite[0m", "Baz Suite"),
-  //   )
-  //
-  //   assertEquals(obtained, expected)
-
-  test("should be able to parse XML output".only):
-    val obtained = ScalatestXmlTestOutputParser.parseTestOutput("FooSuite")(xmlOutput.linesIterator.toList)
-
-    val expected = List.empty
-
-    assertEquals(obtained, expected)
-    
+    val start = System.currentTimeMillis()
+    ScalatestXmlTestOutputParser.awaitReports(directory, List("b.Missing"), timeoutMillis = 200)
+    assert(System.currentTimeMillis() - start < 2000)
