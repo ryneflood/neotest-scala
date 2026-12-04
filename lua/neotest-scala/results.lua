@@ -153,13 +153,25 @@ function M.read(spec, result, tree)
         return error_results(tree, data.error, result.output)
     end
 
+    -- the build tool's output has whatever the tests printed (e.g. debug logging), which the
+    -- runner can't attribute to single tests, so show it after each test's own output
+    local run_output = result.output and table.concat(read_lines(result.output), "\n") or ""
+
     local results = {}
-    for _, test in ipairs(test_results) do
+    for index, test in ipairs(test_results) do
         local node = tree:get_key(test.id)
         local lines = test.output and read_lines(test.output) or {}
+        local output = test.output or result.output
+        if test.output and vim.trim(run_output) ~= "" then
+            output = spec.context.output_dir .. "/test-" .. index .. "-with-run-output.log"
+            lib.files.write(
+                output,
+                table.concat(lines, "\n") .. "\n\n──── Output of the test run ────\n\n" .. run_output
+            )
+        end
         local neotest_result = {
             status = test.status,
-            output = test.output or result.output,
+            output = output,
             short = summarize(lines),
         }
         if test.status == "failed" and node then

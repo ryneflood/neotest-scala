@@ -130,6 +130,24 @@ describe("discovery", function()
                 }
             ]]))
         end)
+
+        async.it("doesn't fail on suites in an object that isn't a test class", function()
+            local path = helpers.write_scala([[
+                package foo
+                object SharedSpec {
+                  def spec = suite("shared")(
+                    test("a") { assertTrue(true) }
+                  )
+                }
+                object FooSpec extends ZIOSpecDefault {
+                  def spec = suite("foo")(test("b") { assertTrue(true) })
+                }
+            ]])
+            local ids = helpers.ids(discovery.discover_positions(path))
+
+            assert.is_true(vim.tbl_contains(ids, path .. "::shared"))
+            assert.is_true(vim.tbl_contains(ids, "foo.FooSpec.foo b"))
+        end)
     end)
 
     describe("detect_framework", function()

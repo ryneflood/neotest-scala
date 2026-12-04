@@ -75,6 +75,10 @@ function M.position_id(position, parents)
         return position.package and (position.package .. "." .. position.name) or position.name
     end
     local parent = parents[#parents]
+    if not parent or parent.type == "file" then
+        -- e.g. a suite in an object that doesn't extend anything, so isn't a test class
+        return position.path .. "::" .. position.name
+    end
     if parent.kind == "class" then
         return parent.id .. "." .. position.name
     end

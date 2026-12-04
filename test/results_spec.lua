@@ -62,6 +62,35 @@ describe("results.read", function()
         assert.are.same(7, failed.errors[1].line)
     end)
 
+    async.it("shows the test run's output (e.g. what tests printed) after a test's own output", function()
+        local path = helpers.write_scala(suite, "MathSuite.scala")
+        local tree = discovery.discover_positions(path)
+        local spec, output_dir = spec_with(nil, {
+            ["test-1.log"] = "java.lang.Exception: 0 was not equal to 2\n    at /src/demo/MathSuite.scala:8",
+            ["run.log"] = "Running Test Class demo.MathSuite\nIncoming data: List()\n  + adds",
+        })
+        lib.files.write(
+            output_dir .. "/results.json",
+            vim.json.encode({
+                results = {
+                    { id = "demo.MathSuite.adds", status = "passed" },
+                    { id = "demo.MathSuite.fails", status = "failed", output = output_dir .. "/test-1.log" },
+                },
+            })
+        )
+
+        local read = results.read(spec, { output = output_dir .. "/run.log", code = 1 }, tree)
+
+        assert.are.same(output_dir .. "/run.log", read["demo.MathSuite.adds"].output)
+        local failed = read["demo.MathSuite.fails"]
+        local content = lib.files.read(failed.output)
+        assert.matches("^java.lang.Exception: 0 was not equal to 2", content)
+        assert.matches("Output of the test run", content)
+        assert.matches("Incoming data: List%(%)", content)
+        assert.matches("^java.lang.Exception: 0 was not equal to 2", failed.short)
+        assert.are.same(7, failed.errors[1].line)
+    end)
+
     async.it("reports a compilation error on every test, with diagnostics on the file", function()
         local root = helpers.make_project({ ["mu/test/src/demo/MathSuite.scala"] = suite })
         local path = root .. "/mu/test/src/demo/MathSuite.scala"
